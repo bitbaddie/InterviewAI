@@ -1,0 +1,12 @@
+
+# Local dependencies, builds and credentials
+node_modules/
+dist/
+.env
+.env.*
+*.pem
+*.key
+*service-account*.json
+*firebase-adminsdk*.json
+.DS_Store
+*.log
