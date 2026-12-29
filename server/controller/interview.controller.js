@@ -4,6 +4,7 @@ import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 import { askAi } from "../services/openRouter.service.js";
 import User from "../models/user.js";
 import Interview from "../models/interview.model.js";
+import { computeFluencyMetrics, sanitizeTranscriptSegments } from "../utils/fluencyMetrics.js";
 
 
 export const analyzeResume=async(req,res)=>{
@@ -180,15 +181,25 @@ export const generateQuestion=async (req,res)=>{
 }
 export const submitAnswer=async(req,res)=>{
   try {
-    const {interviewId,questionIndex,answer,timeTaken}=req.body;
+    const {interviewId,questionIndex,answer,rawTranscript,transcriptSegments,timeTaken}=req.body;
     const interview=await Interview.findOne({_id:interviewId,userId:req.userId});
     if(!interview) return res.status(404).json({message:"Interview not found"});
     if(!Number.isInteger(questionIndex)||!interview.questions[questionIndex]) return res.status(400).json({message:"Invalid question"});
     const question=interview.questions[questionIndex];
-    if(!answer){
+    const formattedAnswer=typeof answer==="string"?answer:"";
+    // Preserve the untouched raw transcript separately from the intelligent verbatim transcript.
+    const preservedRaw=typeof rawTranscript==="string"?rawTranscript:formattedAnswer;
+    const safeSegments=sanitizeTranscriptSegments(transcriptSegments);
+    const numericTimeTaken=Number.isFinite(timeTaken)&&timeTaken>=0?timeTaken:0;
+    const fluencyMetrics=computeFluencyMetrics(preservedRaw,safeSegments,numericTimeTaken);
+
+    if(!formattedAnswer && !preservedRaw){
         question.score=0;
         question.feedback="You did not submit an answer.";
-        question.answer=answer;
+        question.answer=formattedAnswer;
+        question.rawTranscript=preservedRaw;
+        question.transcriptSegments=safeSegments;
+        question.fluencyMetrics=fluencyMetrics;
          await interview.save();
         return res.json({
             feedback:question.feedback,
@@ -198,12 +209,25 @@ export const submitAnswer=async(req,res)=>{
     if(timeTaken>question.timeLimit){
         question.score=0;
         question.feedback="Time limit exceeded.Answer not evaluated.";
-        question.answer=answer;
+        question.answer=formattedAnswer;
+        question.rawTranscript=preservedRaw;
+        question.transcriptSegments=safeSegments;
+        question.fluencyMetrics=fluencyMetrics;
         await interview.save();
         return res.json({
             feedback:question.feedback
         });
     } 
+
+    const fluencySummary=[
+      `Raw words: ${fluencyMetrics.rawWordCount}`,
+      `Hesitation fillers: ${fluencyMetrics.fillerCount}${fluencyMetrics.fillerWords.length?` (${fluencyMetrics.fillerWords.slice(0,12).join(", ")})`:""}`,
+      `Filler rate: ${(fluencyMetrics.fillerRate*100).toFixed(1)}%`,
+      `Stutters: ${fluencyMetrics.stutterCount}`,
+      `Immediate repetitions: ${fluencyMetrics.repetitionCount}`,
+      `Notable pauses: ${fluencyMetrics.pauseCount} (${fluencyMetrics.longPauseCount} long)`,
+      ...(fluencyMetrics.wordsPerMinute>0?[`Speaking pace: ${fluencyMetrics.wordsPerMinute} WPM`]:[]),
+    ].join("; ");
           
 const messages = [
       {
@@ -215,16 +239,17 @@ const messages = [
 
             Score the answer in these areas (0 to 10):
 
-            1. Confidence – Does the answer sound clear, confident, and well-presented?
-            2. Communication – Is the language simple, clear, and easy to understand?
-            3. Correctness – Is the answer accurate, relevant, and complete?
+            1. Confidence – Does the answer sound clear, confident, and well-presented? Consider hesitations, stutters, repetitions, and long pauses from the raw speech transcript.
+            2. Communication – Is the language simple, clear, and easy to understand? Evaluate fluency using the raw speech transcript and fluency metrics, NOT just the formatted transcript.
+            3. Correctness – Is the answer accurate, relevant, and complete? Judge only what the candidate actually said; do not mentally fix technical mistakes or missing concepts.
 
             Rules:
             - Be realistic and unbiased.
             - Do not give random high scores.
             - If the answer is weak, score low.
             - If the answer is strong and detailed, score high.
-            - Consider clarity, structure, and relevance.
+            - Consider clarity, structure, fluency, and relevance.
+            - Do NOT rewrite, paraphrase, or polish the candidate's answer.
 
             Calculate:
             finalScore = average of confidence, communication, and correctness (rounded to nearest whole number).
@@ -254,13 +279,18 @@ const messages = [
                     role: "user",
                     content: `
             Question: ${question.question}
-            Answer: ${answer}
+            Answer (Intelligent Verbatim Transcript): ${formattedAnswer}
+            Raw Speech Transcript (for fluency evaluation): ${preservedRaw}
+            Fluency Metrics: ${fluencySummary}
             `
                 }
                 ];
             const aiResponse=await askAi(messages);
             const parsed=JSON.parse(aiResponse.replace(/```(?:json)?/gi,"").trim());
-            question.answer=answer;
+            question.answer=formattedAnswer;
+            question.rawTranscript=preservedRaw;
+            question.transcriptSegments=safeSegments;
+            question.fluencyMetrics=fluencyMetrics;
             question.confidence=parsed.confidence;
             question.communication=parsed.communication;
             question.score=parsed.finalScore;
@@ -314,6 +344,9 @@ export const finishInterview = async (req, res) => {
       correctness: Number(avgCorrectness.toFixed(1)),
       questionWiseScore: interview.questions.map((q) => ({
         question: q.question,
+        answer: q.answer || "",
+        rawTranscript: q.rawTranscript || "",
+        fluencyMetrics: q.fluencyMetrics || null,
         score: q.score || 0,
         feedback: q.feedback || "",
         confidence: q.confidence || 0,

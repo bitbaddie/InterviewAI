@@ -7,30 +7,13 @@ import {FaMicrophone,FaMicrophoneSlash} from 'react-icons/fa';
 import {BsArrowRight} from 'react-icons/bs';
 import axios from "axios";
 import {ServerUrl} from '../App';
+import {
+  createTranscriptSession,
+  joinTranscript,
+  readRecognitionResults,
+} from '../utils/verbatimTranscript';
 
-// Each recognition event is a snapshot, not a new piece of text.
-// Only trim substantial repeated overlaps at segment boundaries.
-export function joinTranscript(previous, incoming){
-  const a=previous.trim().split(/\s+/).filter(Boolean);
-  const b=incoming.trim().split(/\s+/).filter(Boolean);
-  const normalize=word=>word.toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
-  const left=a.map(normalize),right=b.map(normalize);
-  for(let n=Math.min(a.length,b.length);n>=4;n--){
-    if(left.slice(-n).every((word,i)=>word===right[i])){
-      return [...a,...b.slice(n)].join(" ");
-    }
-  }
-  return [...a,...b].join(" ");
-}
-export function readRecognitionResults(results){
-  let final="",draft="";
-  for(let i=0;i<results.length;i++){
-    const text=results[i][0]?.transcript||"";
-    if(results[i].isFinal) final=joinTranscript(final,text);
-    else draft=joinTranscript(draft,text);
-  }
-  return joinTranscript(final,draft);
-}
+export { joinTranscript, readRecognitionResults };
 
 const Step2Interview=({interviewData,onFinish})=>{
   const {interviewId,questions,userName}=interviewData;
@@ -41,6 +24,9 @@ const Step2Interview=({interviewData,onFinish})=>{
   const [isAIPlaying,setIsAIPlaying]=useState(false);
   const [subtitle,setSubtitle]=useState("");
   const [answer,setAnswer]=useState("");
+  const [rawTranscript,setRawTranscript]=useState("");
+  const [interimText,setInterimText]=useState("");
+  const [finalSegmentCount,setFinalSegmentCount]=useState(0);
   const [feedback,setFeedback]=useState("");
   const [timeLeft,setTimeLeft]=useState(questions[0]?.timeLimit||60);
   const [isSubmitting,setIsSubmitting]=useState(false);
@@ -49,6 +35,11 @@ const Step2Interview=({interviewData,onFinish})=>{
   const [advancing,setAdvancing]=useState(false);
   const videoRef=useRef(null);
   const answerRef=useRef("");
+  const sessionRef=useRef(null);
+  function getSession(){
+    if(sessionRef.current==null) sessionRef.current=createTranscriptSession();
+    return sessionRef.current;
+  }
   const recognitionRef=useRef(null);
   const restartRef=useRef(null);
   const busyRef=useRef(false);
@@ -58,9 +49,21 @@ const Step2Interview=({interviewData,onFinish})=>{
   const currentQuestion=questions[currentIndex];
   const videoSource=voiceGender==="male"?maleVideo:femaleVideo;
 
-  function updateAnswer(value){
-    answerRef.current=value;
-    setAnswer(value);
+  function syncSnapshot(snapshot){
+    answerRef.current=snapshot.formattedTranscript;
+    setAnswer(snapshot.formattedTranscript);
+    setRawTranscript(snapshot.rawTranscript);
+    setInterimText(snapshot.interimTranscript);
+    setFinalSegmentCount(snapshot.finalSegments.length);
+  }
+
+  function clearTranscriptState(){
+    getSession().reset();
+    answerRef.current="";
+    setAnswer("");
+    setRawTranscript("");
+    setInterimText("");
+    setFinalSegmentCount(0);
   }
 
   function stopMic(){
@@ -152,15 +155,25 @@ const Step2Interview=({interviewData,onFinish})=>{
     const start=()=>{
       if(!active||recognitionRef.current)return;
       const recognition=new SpeechRecognition();
-      const base=answerRef.current;
+      const session=getSession();
+      session.startRecognizer();
       recognition.lang="en-US";
       recognition.continuous=true;
       recognition.interimResults=true;
       recognition.maxAlternatives=1;
       recognitionRef.current=recognition;
+      recognition.onspeechstart=()=>{
+        if(!active||recognitionRef.current!==recognition||busyRef.current)return;
+        session.markSpeechStart(Date.now());
+      };
+      recognition.onspeechend=()=>{
+        if(!active||recognitionRef.current!==recognition||busyRef.current)return;
+        session.markSpeechEnd(Date.now());
+      };
       recognition.onresult=event=>{
         if(!active||recognitionRef.current!==recognition||busyRef.current)return;
-        updateAnswer(joinTranscript(base,readRecognitionResults(event.results)));
+        const snapshot=session.processRecognitionResults(event.results,Date.now());
+        syncSnapshot(snapshot);
       };
       recognition.onerror=event=>{
         if(!active||recognitionRef.current!==recognition)return;
@@ -193,25 +206,35 @@ const Step2Interview=({interviewData,onFinish})=>{
   },[ready,feedback,isSubmitting,advancing,currentIndex]);
 
   function toggleMic(){
-    if(isMicOn)stopMic();
+    if(isMicOn){
+      stopMic();
+      syncSnapshot(getSession().finalizePending(Date.now()));
+    }
     setIsMicOn(on=>!on);
     setNotice("");
   }
   function editAnswer(event){
     stopMic();
     setIsMicOn(false);
-    updateAnswer(event.target.value);
+    const snapshot=getSession().setManualText(event.target.value,{preserveRaw:true});
+    syncSnapshot(snapshot);
   }
 
   async function submitAnswer(){
     if(busyRef.current||!ready||feedback||advancing)return;
     busyRef.current=true;
     stopMic();
+    const finalized=getSession().finalizePending(Date.now());
+    syncSnapshot(finalized);
     setIsSubmitting(true);
     setNotice("");
     try{
       const {data}=await axios.post(ServerUrl+"/api/interview/submit-answer",{
-        interviewId,questionIndex:currentIndex,answer:answerRef.current,
+        interviewId,
+        questionIndex:currentIndex,
+        answer:finalized.formattedTranscript || answerRef.current,
+        rawTranscript:finalized.rawTranscript,
+        transcriptSegments:finalized.segments,
         timeTaken:Math.max(0,currentQuestion.timeLimit-timeLeft)
       },{withCredentials:true});
       setFeedback(data.feedback||"Answer submitted.");
@@ -237,7 +260,7 @@ const Step2Interview=({interviewData,onFinish})=>{
         onFinish(data);
       }else{
         setReady(false);
-        updateAnswer("");
+        clearTranscriptState();
         setFeedback("");
         setNotice("");
         setTimeLeft(questions[currentIndex+1].timeLimit);
@@ -339,6 +362,31 @@ const Step2Interview=({interviewData,onFinish})=>{
               className='flex-1  bg-gray-100 p-4 sm:p-6 rounded-2xl resize-none
               outline-none border border-gray-200 focus:ring-2
               focus:ring-emerald-500 transition text-gray-800'></textarea>
+              <div className='mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-500'>
+                <div className='flex flex-wrap items-center gap-2'>
+                  <span>Intelligent verbatim transcript</span>
+                  {finalSegmentCount > 0 && (
+                    <span className='px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200'>
+                      {finalSegmentCount} finalized {finalSegmentCount === 1 ? "segment" : "segments"}
+                    </span>
+                  )}
+                  {interimText && (
+                    <span className='px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200'>
+                      Formatting live…
+                    </span>
+                  )}
+                </div>
+                {rawTranscript && rawTranscript.trim() !== answer.trim() && (
+                  <details className='w-full mt-1'>
+                    <summary className='cursor-pointer text-gray-500 hover:text-gray-700 select-none'>
+                      Raw transcript preserved separately for fluency evaluation
+                    </summary>
+                    <p className='mt-1 p-2.5 rounded-lg bg-gray-50 border border-gray-200 text-gray-600 leading-relaxed whitespace-pre-wrap'>
+                      {rawTranscript}
+                    </p>
+                  </details>
+                )}
+              </div>
               {notice && <p role="alert" className="mt-2 text-sm text-red-700">{notice}</p>}
               { !feedback ? (<div className='flex items-center gap-4 mt-6'>
                 <motion.button 

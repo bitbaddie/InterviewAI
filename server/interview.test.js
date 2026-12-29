@@ -51,9 +51,28 @@ test('Interview workflow',async t=>{
    assert.equal(start.creditsLeft,50);
    assert.match(prompts[1],/Python Developer/);
  });
- const answer={interviewId:'abc',questionIndex:0,timeTaken:12,answer:'Cache repeated lookups'};
+ const answer={
+   interviewId:'abc',
+   questionIndex:0,
+   timeTaken:12,
+   answer:'Cache repeated lookups.',
+   rawTranscript:'um cache cache repeated lookups',
+   transcriptSegments:[{rawText:'um cache cache repeated lookups',formattedText:'Cache repeated lookups.',startedAt:0,endedAt:12000,pauseBeforeMs:1400,isFinal:true}],
+ };
  await t.test('owner only',async()=>assert.equal((await call('/submit-answer',answer,'456')).status,404));
  await t.test('feedback',async()=>assert.equal((await (await call('/submit-answer',answer)).json()).feedback,'Good example'));
- await t.test('report score',async()=>assert.equal((await (await call('/finish',{interviewId:'abc'})).json()).finalScore,1.6));
+ await t.test('preserves raw transcript separately for evaluation',()=>{
+   assert.equal(record.questions[0].answer,'Cache repeated lookups.');
+   assert.equal(record.questions[0].rawTranscript,'um cache cache repeated lookups');
+   assert.equal(record.questions[0].fluencyMetrics.fillerCount,1);
+   assert.equal(record.questions[0].fluencyMetrics.repetitionCount,1);
+   assert.match(prompts[2],/Raw Speech Transcript.*um cache cache repeated lookups/);
+ });
+ await t.test('report score',async()=>{
+   const report=await (await call('/finish',{interviewId:'abc'})).json();
+   assert.equal(report.finalScore,1.6);
+   assert.equal(report.questionWiseScore[0].answer,'Cache repeated lookups.');
+   assert.equal(report.questionWiseScore[0].rawTranscript,'um cache cache repeated lookups');
+ });
  await t.test('report privacy',async()=>assert.equal((await call('/report/abc',null,'456')).status,404));
 });

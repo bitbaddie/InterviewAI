@@ -203,6 +203,50 @@ const Step3Report = ({report}) => {
                        {q.score ??0}/10
                     </div>
                   </div>
+                  {q.answer && q.answer.trim()!=="" && (
+                    <div className='bg-white border border-gray-200 p-4 rounded-lg mb-3'>
+                      <p className='text-xs text-gray-500 font-semibold mb-1'>
+                        Candidate Transcript (Intelligent Verbatim)
+                      </p>
+                      <p className='text-xs text-gray-700 leading-relaxed whitespace-pre-wrap'>
+                        {q.answer}
+                      </p>
+                      {q.fluencyMetrics && (q.fluencyMetrics.fillerCount>0 || q.fluencyMetrics.stutterCount>0 || q.fluencyMetrics.repetitionCount>0 || q.fluencyMetrics.longPauseCount>0) && (
+                        <div className='flex flex-wrap gap-2 mt-2'>
+                          {q.fluencyMetrics.fillerCount>0 && (
+                            <span className='px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px]'>
+                              {q.fluencyMetrics.fillerCount} {q.fluencyMetrics.fillerCount===1?"filler":"fillers"}
+                            </span>
+                          )}
+                          {q.fluencyMetrics.stutterCount>0 && (
+                            <span className='px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px]'>
+                              {q.fluencyMetrics.stutterCount} {q.fluencyMetrics.stutterCount===1?"stutter":"stutters"}
+                            </span>
+                          )}
+                          {q.fluencyMetrics.repetitionCount>0 && (
+                            <span className='px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[11px]'>
+                              {q.fluencyMetrics.repetitionCount} {q.fluencyMetrics.repetitionCount===1?"repetition":"repetitions"}
+                            </span>
+                          )}
+                          {q.fluencyMetrics.longPauseCount>0 && (
+                            <span className='px-2 py-0.5 rounded-full bg-gray-100 text-gray-600 border border-gray-200 text-[11px]'>
+                              {q.fluencyMetrics.longPauseCount} long {q.fluencyMetrics.longPauseCount===1?"pause":"pauses"}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {q.rawTranscript && q.rawTranscript.trim()!=="" && q.rawTranscript.trim()!==q.answer.trim() && (
+                        <details className='mt-2'>
+                          <summary className='text-[11px] text-gray-500 hover:text-gray-700 cursor-pointer select-none'>
+                            View raw speech transcript (used for fluency evaluation)
+                          </summary>
+                          <p className='mt-1.5 p-2.5 rounded-md bg-gray-50 border border-gray-200 text-xs text-gray-600 leading-relaxed whitespace-pre-wrap'>
+                            {q.rawTranscript}
+                          </p>
+                        </details>
+                      )}
+                    </div>
+                  )}
                   <div className='bg-green-50 border-green-200 p-4
                   rounded-lg'>
                     <p className='text-xs text-green-600 font-semibold mb-1'>
